@@ -6,11 +6,9 @@
 //! host uses those endpoints as the console pipes.
 
 use embassy_usb::control::{InResponse, OutResponse, Recipient, Request, RequestType};
-use embassy_usb::descriptor::{descriptor_type, SynchronizationType, UsageType};
-use embassy_usb::driver::{
-    Direction, Driver, Endpoint, EndpointAddress, EndpointIn, EndpointOut, EndpointType,
-};
-use embassy_usb::{Builder, Handler};
+use embassy_usb::descriptor::descriptor_type;
+use embassy_usb::driver::{Direction, Driver, Endpoint, EndpointAddress, EndpointIn, EndpointOut};
+use embassy_usb::{Builder, EndpointOptions, Handler};
 
 const DEBUG_DESCRIPTOR_LEN: usize = 4;
 
@@ -20,8 +18,7 @@ pub const DEBUG_TRANSACTION_SIZE: usize = 8;
 /// USB 2.0 high-speed bulk endpoints must advertise 512-byte packets.
 ///
 /// EHCI debug transactions still carry at most `DEBUG_TRANSACTION_SIZE` bytes;
-/// this is only the descriptor/allocation size needed for a valid high-speed
-/// bulk endpoint.
+/// a read buffer must still hold a full packet.
 pub const DEBUG_ENDPOINT_MAX_PACKET_SIZE: usize = 512;
 
 /// Holds control-request state for the EHCI debug class.
@@ -51,9 +48,8 @@ pub struct EhciDebugClass<'d, D: Driver<'d>> {
 impl<'d, D: Driver<'d>> EhciDebugClass<'d, D> {
     /// Creates the debug class on the supplied builder.
     ///
-    /// CH32V307's current USBHS HAL cannot use the same endpoint index for IN
-    /// and OUT, so the defaults are OUT endpoint 1 and IN endpoint 2.  coreboot
-    /// reads the actual endpoint numbers from the USB debug descriptor.
+    /// The endpoints are OUT 1 and IN 2. coreboot reads the actual endpoint
+    /// numbers from the USB debug descriptor.
     pub fn new(builder: &mut Builder<'d, D>, state: &'d mut State) -> Self {
         log!("[usb-debug] creating EHCI debug interface");
 
@@ -61,31 +57,14 @@ impl<'d, D: Driver<'d>> EhciDebugClass<'d, D> {
         let mut interface = function.interface();
         let mut alt = interface.alt_setting(0xff, 0, 0, None);
 
-        let read_ep = alt.alloc_endpoint_out(
-            EndpointType::Bulk,
-            Some(EndpointAddress::from_parts(1, Direction::Out)),
-            DEBUG_ENDPOINT_MAX_PACKET_SIZE as u16,
-            0,
-        );
-        alt.endpoint_descriptor(
-            read_ep.info(),
-            SynchronizationType::NoSynchronization,
-            UsageType::DataEndpoint,
-            &[],
-        );
-
-        let write_ep = alt.alloc_endpoint_in(
-            EndpointType::Bulk,
-            Some(EndpointAddress::from_parts(2, Direction::In)),
-            DEBUG_ENDPOINT_MAX_PACKET_SIZE as u16,
-            0,
-        );
-        alt.endpoint_descriptor(
-            write_ep.info(),
-            SynchronizationType::NoSynchronization,
-            UsageType::DataEndpoint,
-            &[],
-        );
+        // The builder asserts that this matches the bus speed, so a read
+        // buffer of this size always holds exactly one packet.
+        let mut options = EndpointOptions::new();
+        options.max_packet_size = Some(DEBUG_ENDPOINT_MAX_PACKET_SIZE as u16);
+        let read_ep =
+            alt.endpoint_bulk_out(Some(EndpointAddress::from_parts(1, Direction::Out)), options);
+        let write_ep =
+            alt.endpoint_bulk_in(Some(EndpointAddress::from_parts(2, Direction::In)), options);
 
         state.handler.descriptor[2] = write_ep.info().addr.into();
         state.handler.descriptor[3] = read_ep.info().addr.into();
@@ -120,14 +99,14 @@ impl<'d, D: Driver<'d>> DebugOut<'d, D> {
 
     /// Reads one EHCI debug OUT transaction.
     ///
-    /// The buffer must match the advertised high-speed bulk max packet size,
-    /// even though debug-mode transactions are expected to contain at most
-    /// `DEBUG_TRANSACTION_SIZE` bytes.
+    /// The buffer must hold a full high-speed bulk packet, even though
+    /// debug-mode transactions contain at most `DEBUG_TRANSACTION_SIZE` bytes.
+    /// Such a short packet ends the transfer, so this returns one transaction.
     pub async fn read_packet(
         &mut self,
         buf: &mut [u8; DEBUG_ENDPOINT_MAX_PACKET_SIZE],
     ) -> Result<usize, embassy_usb::driver::EndpointError> {
-        self.ep.read(buf).await
+        self.ep.read_transfer(buf).await
     }
 }
 
@@ -147,7 +126,7 @@ impl<'d, D: Driver<'d>> DebugIn<'d, D> {
         &mut self,
         data: &[u8],
     ) -> Result<(), embassy_usb::driver::EndpointError> {
-        self.ep.write(data).await
+        self.ep.write_transfer(data, false).await
     }
 }
 

@@ -136,26 +136,14 @@ The TCP stream is a raw bidirectional byte bridge to coreboot's EHCI debug conso
 
 ## Notes
 
-The `embassy-usb` change that lets class handlers answer
-`GET_DESCRIPTOR(USB_DT_DEBUG)` and `SET_FEATURE(USB_DEVICE_DEBUG_MODE)` is
-upstream in [embassy-rs/embassy#6408](https://github.com/embassy-rs/embassy/pull/6408).
-No `embassy-usb` release contains it yet, so `[patch.crates-io]` pins Embassy
-to the same git source and revision as `../ch32-hal` until one does. Keep these
-in sync when updating the HAL, otherwise Cargo creates incompatible copies of
-the USB driver trait.
+The firmware uses released Embassy crates. `embassy-usb` 0.7 passes
+`GET_DESCRIPTOR(USB_DT_DEBUG)` and `SET_FEATURE(USB_DEVICE_DEBUG_MODE)` to class
+handlers ([embassy-rs/embassy#6408](https://github.com/embassy-rs/embassy/pull/6408)).
+`ch32-hal` has no release, so the firmware pins an upstream revision with the
+USB drivers on `embassy-usb-driver` 0.3
+([ch32-rs/ch32-hal#323](https://github.com/ch32-rs/ch32-hal/pull/323)).
 
-The `ch32-hal` USB fixes this firmware needs — reserve endpoint 0 for control
-transfers (otherwise CDC-ACM can accidentally allocate data endpoints 0/0x80 and
-Linux may drop the ACM device when the tty is opened), arm OUT endpoints as soon
-as a configuration enables them (coreboot sends a probe write immediately after
-configuring the EHCI debug device), and wake endpoint tasks on reset — are
-proposed upstream as [ch32-rs/ch32-hal#189](https://github.com/ch32-rs/ch32-hal/pull/189).
-The firmware pins the same `ch32-hal` fork revision for local and GitHub Pages
-builds, so a sibling checkout is not required.
-
-The current `ch32-hal` USBHS driver cannot allocate the same endpoint index for
-both directions, so this firmware advertises debug OUT endpoint 1 and debug IN
-endpoint 2. coreboot reads those addresses from the USB debug descriptor. The
-bridge drops coreboot's initial `USB\r\n` probe write instead of forwarding it to
+The debug descriptor advertises OUT endpoint 1 and IN endpoint 2; coreboot
+reads the addresses from it. The bridge drops coreboot's initial `USB\r\n` probe write instead of forwarding it to
 ACM/TCP clients, and the ACM backend waits for DTR before sending data to the
 host tty.

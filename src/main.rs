@@ -48,7 +48,7 @@ macro_rules! log {
 }
 
 #[cfg(feature = "tcp-bridge")]
-use ch32_hal::eth::{self, Ethernet, GenericPhy, PacketQueue, PhyInterface};
+use ch32_hal::eth::{self, Ethernet, InternalPhy, PacketQueue};
 #[cfg(feature = "acm-bridge")]
 use ch32_hal::otg_fs;
 #[cfg(feature = "acm-bridge")]
@@ -70,7 +70,8 @@ use embassy_sync::channel::{Channel, Receiver, Sender};
 use embassy_sync::pubsub::{PubSubChannel, Subscriber};
 #[cfg(feature = "acm-bridge")]
 use embassy_usb::class::cdc_acm::device::{
-    CdcAcmClass, Receiver as CdcReceiver, Sender as CdcSender, State as CdcState,
+    CdcAcmClass, Config as CdcConfig, Receiver as CdcReceiver, Sender as CdcSender,
+    State as CdcState,
 };
 use embassy_usb::driver::EndpointError;
 use embassy_usb::Builder;
@@ -95,6 +96,8 @@ const PID_ACM: u16 = 0x000e;
 const ACM_PACKET_SIZE: usize = 64;
 #[cfg(feature = "acm-bridge")]
 const ACM_TX_PACKET_SIZE: usize = 63;
+// The OTG_FS driver carves its endpoint buffers from one pool: 64 bytes for
+// EP0 and each of CDC-ACM's interrupt IN, bulk OUT and bulk IN endpoints.
 #[cfg(feature = "acm-bridge")]
 const ACM_ENDPOINT_BUFFER_COUNT: usize = 4;
 #[cfg(feature = "tcp-bridge")]
@@ -123,7 +126,7 @@ type DutOutputSubscriber<'a> = Subscriber<'a, NoopRawMutex, u8, QUEUE_DEPTH, 2, 
 #[cfg(feature = "tcp-bridge")]
 const ETH_QUEUE_DEPTH: usize = 2;
 #[cfg(feature = "tcp-bridge")]
-type NetDevice = Ethernet<'static, ETH_QUEUE_DEPTH, ETH_QUEUE_DEPTH, GenericPhy>;
+type NetDevice = Ethernet<'static, peripherals::ETH, ETH_QUEUE_DEPTH, ETH_QUEUE_DEPTH, InternalPhy>;
 
 #[cfg(feature = "acm-bridge")]
 type UsbFsDriver<'d> = otg_fs::Driver<'d, peripherals::OTG_FS, ACM_ENDPOINT_BUFFER_COUNT, 64>;
@@ -202,10 +205,9 @@ bind_interrupts!(struct UsbFsIrqs {
 });
 
 #[cfg(feature = "tcp-bridge")]
-#[hal::interrupt]
-unsafe fn ETH() {
-    eth::on_interrupt();
-}
+bind_interrupts!(struct EthIrqs {
+    ETH => eth::InterruptHandler<peripherals::ETH>;
+});
 
 #[embassy_executor::main(entry = "qingke_rt::entry")]
 async fn main(_spawner: Spawner) -> ! {
@@ -265,7 +267,7 @@ async fn main(_spawner: Spawner) -> ! {
     #[cfg(all(feature = "tcp-bridge", not(feature = "acm-bridge")))]
     {
         log!("[bridge] starting TCP-only bridge");
-        let (stack, mut runner) = setup_network_stack();
+        let (stack, mut runner) = setup_network_stack(p.ETH);
         let bridge = tcp_bridge(stack, debug_out, debug_in);
         join(hs_usb.run(), join(runner.run(), bridge)).await;
     }
@@ -273,7 +275,7 @@ async fn main(_spawner: Spawner) -> ! {
     #[cfg(all(feature = "acm-bridge", feature = "tcp-bridge"))]
     {
         log!("[bridge] starting ACM+TCP bridge");
-        let (stack, mut runner) = setup_network_stack();
+        let (stack, mut runner) = setup_network_stack(p.ETH);
         let bridge = acm_tcp_bridge(p.OTG_FS, p.PA12, p.PA11, stack, debug_out, debug_in);
         join(hs_usb.run(), join(runner.run(), bridge)).await;
     }
@@ -400,10 +402,6 @@ fn setup_acm<'d>(
     dm: ch32_hal::Peri<'d, peripherals::PA11>,
     resources: &'d mut AcmUsbResources<'d>,
 ) -> AcmUsb<'d> {
-    // CDC ACM allocates interrupt IN, bulk OUT, bulk IN, and then EP0 when the
-    // USB device starts. The pull-up is enabled before EP0 allocation in the
-    // current HAL, so too few buffers makes Linux see a device that never
-    // answers setup packets.
     log!("[acm] creating full-speed CDC-ACM USB device");
     let fs_driver = otg_fs::Driver::new(otg_fs, dp, dm, &mut resources.ep_buffers);
     let mut fs_config = embassy_usb::Config::new(VID, PID_ACM);
@@ -425,11 +423,8 @@ fn setup_acm<'d>(
         &mut resources.msos_descriptor,
         &mut resources.control_buf,
     );
-    let cdc = CdcAcmClass::new(
-        &mut fs_builder,
-        &mut resources.cdc_state,
-        ACM_PACKET_SIZE as u16,
-    );
+    // Full-speed bulk endpoints default to 64-byte packets.
+    let cdc = CdcAcmClass::new(&mut fs_builder, &mut resources.cdc_state, CdcConfig::new());
     fs_builder.handler(&mut resources.log_handler);
     let device = fs_builder.build();
     let (sender, receiver) = cdc.split();
@@ -443,7 +438,9 @@ fn setup_acm<'d>(
 }
 
 #[cfg(feature = "tcp-bridge")]
-fn setup_network_stack() -> (
+fn setup_network_stack(
+    eth: ch32_hal::Peri<'static, peripherals::ETH>,
+) -> (
     embassy_net::Stack<'static>,
     embassy_net::Runner<'static, NetDevice>,
 ) {
@@ -452,8 +449,8 @@ fn setup_network_stack() -> (
     static QUEUE: static_cell::ConstStaticCell<PacketQueue<ETH_QUEUE_DEPTH, ETH_QUEUE_DEPTH>> =
         static_cell::ConstStaticCell::new(PacketQueue::new());
     let queue = QUEUE.take();
-    let phy = GenericPhy::new(1);
-    let device = Ethernet::new(queue, mac_addr, phy, PhyInterface::Internal10M, 144);
+    let device = Ethernet::new_internal(eth, EthIrqs, queue, mac_addr)
+        .expect("Ethernet initialization failed");
 
     static RESOURCES: StaticCell<StackResources<3>> = StaticCell::new();
     embassy_net::new(

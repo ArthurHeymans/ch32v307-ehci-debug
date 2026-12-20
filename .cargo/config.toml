@@ -7,7 +7,3 @@ json-target-spec = true
 
 [target.riscv32imfc-unknown-none-elf]
 runner = "wlink flash --enable-sdi-print --watch-serial"
-
-[env]
-EMBASSY_USB_MAX_HANDLER_COUNT = "4"
-EMBASSY_USB_MAX_INTERFACE_COUNT = "4"
