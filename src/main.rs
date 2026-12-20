@@ -51,6 +51,8 @@ macro_rules! log {
 use ch32_hal::eth::{self, Ethernet, GenericPhy, PacketQueue, PhyInterface};
 #[cfg(feature = "acm-bridge")]
 use ch32_hal::otg_fs;
+#[cfg(feature = "acm-bridge")]
+use ch32_hal::usb::EndpointDataBuffer64;
 use ch32_hal::usb::EndpointDataBuffer512;
 use ch32_hal::usbhs::{self, Driver as UsbHsDriver};
 use ch32_hal::{self as hal, bind_interrupts, peripherals, Config};
@@ -124,7 +126,7 @@ const ETH_QUEUE_DEPTH: usize = 2;
 type NetDevice = Ethernet<'static, ETH_QUEUE_DEPTH, ETH_QUEUE_DEPTH, GenericPhy>;
 
 #[cfg(feature = "acm-bridge")]
-type UsbFsDriver<'d> = otg_fs::Driver<'d, peripherals::OTG_FS, ACM_ENDPOINT_BUFFER_COUNT, 512>;
+type UsbFsDriver<'d> = otg_fs::Driver<'d, peripherals::OTG_FS, ACM_ENDPOINT_BUFFER_COUNT, 64>;
 #[cfg(feature = "acm-bridge")]
 type AcmCdcSender<'d> = CdcSender<'d, UsbFsDriver<'d>>;
 #[cfg(feature = "acm-bridge")]
@@ -132,7 +134,7 @@ type AcmCdcReceiver<'d> = CdcReceiver<'d, UsbFsDriver<'d>>;
 
 #[cfg(feature = "acm-bridge")]
 struct AcmUsbResources<'d> {
-    ep_buffers: [EndpointDataBuffer512; ACM_ENDPOINT_BUFFER_COUNT],
+    ep_buffers: [EndpointDataBuffer64; ACM_ENDPOINT_BUFFER_COUNT],
     config_descriptor: [u8; 256],
     bos_descriptor: [u8; 64],
     msos_descriptor: [u8; 64],
@@ -145,7 +147,7 @@ struct AcmUsbResources<'d> {
 impl<'d> AcmUsbResources<'d> {
     fn new() -> Self {
         Self {
-            ep_buffers: core::array::from_fn(|_| EndpointDataBuffer512::default()),
+            ep_buffers: core::array::from_fn(|_| EndpointDataBuffer64::default()),
             config_descriptor: [0; 256],
             bos_descriptor: [0; 64],
             msos_descriptor: [0; 64],
